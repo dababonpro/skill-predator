@@ -12,8 +12,9 @@ uv tool install ruff
 
 ## Use in this repo
 
+From the repo root:
+
 ```powershell
-cd C:\Github_Personal\skill-predator
 uvx ruff check skill_predator tests
 uvx ruff format --check skill_predator tests
 ```
