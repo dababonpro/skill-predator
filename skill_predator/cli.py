@@ -11,6 +11,7 @@ from skill_predator.core import (
     PredatorConfig,
     devour_packs,
     excrete_skill,
+    hunt_for_report,
     sort_merge_files,
     write_analyse,
     write_evolve,
@@ -33,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     p_hunt = sub.add_parser("hunt", help="audit territory skills or search outside for a job (--for)")
     _add_common(p_hunt)
     p_hunt.add_argument("--for", dest="for_job", default=None, help="job description for outside hunt")
+    p_hunt.add_argument("--local-only", action="store_true", help="with --for, search locally and print without saving a report")
     p_hunt.add_argument("--scan", action="append", default=None, help="repo folder to scan (repeatable)")
     p_hunt.add_argument("--projects", default=None, help="Claude Code transcripts folder")
     p_hunt.add_argument("--plugins", default=None, help="plugin cache folder")
@@ -73,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
     p_merge.add_argument("--theirs", required=True, help="path to prey skill folder")
 
     args = parser.parse_args(argv)
+    if args.cmd == "hunt" and args.local_only and not args.for_job:
+        parser.error("--local-only requires --for")
     if args.cmd == "devour" and args.url and args.path:
         parser.error("pass only one of --url and --path")
     today = getattr(args, "today", None) or date.today().isoformat()
@@ -96,6 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = PredatorConfig.load(Path(args.root).expanduser(), **overrides)
         if args.cmd == "hunt":
+            if args.local_only:
+                print(hunt_for_report(cfg, today, args.for_job, include_public=False), end="")
+                return 0
             out = write_hunt_for(cfg, today, args.for_job) if args.for_job else write_hunt(cfg, today)
             print(f"wrote {out}")
             return 0

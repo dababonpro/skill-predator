@@ -14,11 +14,10 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Iterable
 
 STOPWORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "before", "by", "do", "does",
@@ -78,7 +77,7 @@ class PredatorConfig:
         self.archive_dir = self.root / "archive" / "skills"
 
     @classmethod
-    def load(cls, root: Path, **overrides: object) -> "PredatorConfig":
+    def load(cls, root: Path, **overrides: object) -> PredatorConfig:
         """Load optional skill-predator.json from root, then apply CLI overrides.
 
         Relative paths, including ``scan_roots``, are resolved from the workspace
@@ -260,10 +259,10 @@ def _run_git(args: list[str], timeout: int = 60) -> subprocess.CompletedProcess[
             timeout=timeout,
             env=_git_env(),
         )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"git {' '.join(args)} timed out") from exc
-    except OSError as exc:
-        raise RuntimeError(f"git failed: {exc}") from exc
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"git timed out after {timeout}s") from None
+    except OSError:
+        raise RuntimeError("git failed to start") from None
 
 
 def folder_sha256(folder: Path) -> str:
@@ -564,8 +563,8 @@ def check_copy_drift(cfg: PredatorConfig, lock: dict) -> list[dict]:
             copy_mtime = copy_path.stat().st_mtime
             newer = "copy newer" if copy_mtime > source_mtime else ("source newer" if source_mtime > copy_mtime else "same mtime")
             diff = list(difflib.unified_diff(expected.splitlines(), actual.splitlines(), lineterm=""))
-            added = sum(1 for l in diff if l.startswith("+") and not l.startswith("+++"))
-            removed = sum(1 for l in diff if l.startswith("-") and not l.startswith("---"))
+            added = sum(1 for line in diff if line.startswith("+") and not line.startswith("+++"))
+            removed = sum(1 for line in diff if line.startswith("-") and not line.startswith("---"))
             results.append({"skill": name, "path": str(copy_path), "status": "drifted", "newer": newer, "delta": f"+{added}/-{removed}"})
     return results
 
@@ -745,6 +744,25 @@ def _pack_name_from_url(url: str) -> str:
     return tail[:-4] if tail.endswith(".git") else tail
 
 
+def _validate_pack_url(url: str) -> None:
+    """The lock records this URL. Authentication belongs in Git's own configuration."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        raise ValueError("Invalid pack URL") from None
+    if (
+        parts.password is not None
+        or (parts.username is not None and parts.scheme != "ssh")
+        or parts.query
+        or parts.fragment
+        or url.startswith("-")
+        or any(c.isspace() for c in url)
+    ):
+        raise ValueError("Use a repository URL without credentials, query parameters or fragments. Authenticate through Git.")
+    if _pack_name_from_url(url) in {"", ".", ".."} or "\\" in url:
+        raise ValueError("Invalid pack folder name")
+
+
 def _clone_pack(url: str, dest: Path) -> None:
     """Clone a pack; for a GitHub folder link, sparse-check-out only that folder."""
     tree = parse_github_tree_url(url)
@@ -760,14 +778,15 @@ def _clone_pack(url: str, dest: Path) -> None:
     for args in steps:
         res = _run_git(args, timeout=120)
         if res.returncode != 0:
-            detail = (res.stderr or res.stdout).strip() or str(res.returncode)
             if dest.exists():
                 _remove_tree(dest)
-            raise RuntimeError(f"git clone failed for {url}: {detail}")
+            raise RuntimeError(f"git clone failed (exit {res.returncode})")
 
 
 def devour_packs(cfg: PredatorConfig, today: str, url: str | None = None, path: Path | None = None) -> Path:
     """Devour a pack (or all packs already in stomach_dir), run isolate, update prey lock, and write report."""
+    if url:
+        _validate_pack_url(url)
     cfg.stomach_dir.mkdir(parents=True, exist_ok=True)
     targets: list[Path] = []
     if url:
@@ -912,7 +931,7 @@ def write_analyse(cfg: PredatorConfig, today: str, pack: str | None = None) -> P
         words = _body_word_count(prey["path"])
 
         pv = s_vec_by_id[id(prey)]
-        scored = [(_cosine(pv, tv), t) for tv, t in zip(t_vecs, territory)]
+        scored = [(_cosine(pv, tv), t) for tv, t in zip(t_vecs, territory, strict=True)]
         scored = sorted((item for item in scored if item[0] > 0), key=lambda item: item[0], reverse=True)
         top_rivals = scored[:3]
         best_score, best_rival = top_rivals[0] if top_rivals else (0.0, None)
@@ -1027,10 +1046,10 @@ def search_github_skills(query: str, limit: int = 5) -> tuple[list[dict], str | 
         res = subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return [], f"gh search unavailable: {exc}"
+    except (OSError, subprocess.TimeoutExpired):
+        return [], "gh search unavailable"
     if res.returncode != 0:
-        return [], f"gh search failed: {(res.stderr or '').strip() or res.returncode}"
+        return [], f"gh search failed (exit {res.returncode})"
     try:
         rows = json.loads(res.stdout or "[]")
     except json.JSONDecodeError:
@@ -1060,8 +1079,8 @@ def search_skills_sh(query: str, limit: int = 5) -> tuple[list[dict], str | None
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        return [], f"skills.sh unavailable: {exc}"
+    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        return [], "skills.sh unavailable"
     if isinstance(payload, list):
         items = payload
     elif isinstance(payload, dict):
@@ -1085,8 +1104,8 @@ def search_skills_sh(query: str, limit: int = 5) -> tuple[list[dict], str | None
     ], None
 
 
-def write_hunt_for(cfg: PredatorConfig, today: str, job: str, include_public: bool = True) -> Path:
-    """Outside hunt: search stomach, territory, marketplaces, GitHub, and skills.sh for a job."""
+def hunt_for_report(cfg: PredatorConfig, today: str, job: str, include_public: bool = True) -> str:
+    """Rank local matches and optionally public results without writing a report."""
     q_words = _content_words(job)
     lock = load_lock(cfg)
     prey_lock = lock.get("prey") or {}
@@ -1141,7 +1160,8 @@ def write_hunt_for(cfg: PredatorConfig, today: str, job: str, include_public: bo
             dedup[k] = c
     top = sorted(dedup.values(), key=lambda c: c["score"], reverse=True)[:5]
 
-    lines = [f"# Outside Skill Hunt — {today}", "", f"Query: `{job}`", "", "## Candidates (up to 5)", ""]
+    lines = [f"# Outside Skill Hunt — {today}", "", f"Query: `{job}`", ""] if include_public else [f"# Local Skill Hunt — {today}", ""]
+    lines += ["## Candidates (up to 5)", ""]
     if top:
         for idx, c in enumerate(top, 1):
             lines.append(f"{idx}. **{c['name']}** (`{c['source']}`) — stars: {c['stars']}, updated: {c['updated']}, licence: `{c['licence']}`")
@@ -1153,9 +1173,14 @@ def write_hunt_for(cfg: PredatorConfig, today: str, job: str, include_public: bo
     if notes:
         lines += ["", "## Search notes", ""] + [f"- {n}" for n in notes]
 
+    return "\n".join(lines) + "\n"
+
+
+def write_hunt_for(cfg: PredatorConfig, today: str, job: str, include_public: bool = True) -> Path:
+    report = hunt_for_report(cfg, today, job, include_public)
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
     out_path = cfg.out_dir / f"{today}-hunt-for.md"
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out_path.write_text(report, encoding="utf-8")
     return out_path
 
 
@@ -1178,10 +1203,10 @@ def three_way_merge(base: str, ours: str, theirs: str) -> tuple[str, bool]:
                 timeout=15,
                 env=_git_env(),
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RuntimeError(f"git merge-file failed: {exc}") from exc
+        except (OSError, subprocess.TimeoutExpired):
+            raise RuntimeError("git merge-file failed to run") from None
         if res.returncode < 0:
-            raise RuntimeError(f"git merge-file failed: {(res.stderr or '').strip()}")
+            raise RuntimeError(f"git merge-file failed (exit {res.returncode})")
         return res.stdout, res.returncode > 0
 
 
@@ -1198,12 +1223,11 @@ def write_update(cfg: PredatorConfig, today: str, fetch: bool = False) -> Path:
                     ["--git-dir", str(pack / ".git"), "-C", str(pack), "pull", "--ff-only"],
                     timeout=30,
                 )
-            except RuntimeError as exc:
-                fetch_notes.append(f"- `{pack.name}`: fetch failed ({exc})")
+            except RuntimeError:
+                fetch_notes.append(f"- `{pack.name}`: fetch failed (git unavailable or timed out)")
                 continue
             if res.returncode != 0:
-                detail = (res.stderr or res.stdout or "").strip() or str(res.returncode)
-                fetch_notes.append(f"- `{pack.name}`: fetch failed ({detail})")
+                fetch_notes.append(f"- `{pack.name}`: fetch failed (exit {res.returncode})")
 
     upstream_lines: list[str] = []
     for name, entry in sorted((lock.get("skills") or {}).items()):

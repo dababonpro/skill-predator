@@ -16,7 +16,10 @@ Zero runtime dependencies beyond Python 3.11+ and `git` (optional `gh` CLI for G
 # Audit your installed/repo skills for collisions, budget, unused skills, and copy drift
 skill-predator hunt --root .
 
-# Search stomach, marketplaces, GitHub, and skills.sh before writing a new skill
+# Search local skills, cached plugins and marketplaces. Print matches without saving a report.
+skill-predator hunt --root . --for "systematic debugging" --local-only
+
+# Also send the query to GitHub and skills.sh and write the report
 skill-predator hunt --root . --for "systematic debugging"
 
 # Clone and isolate an external skill pack into the stomach (~/.skill-sources by default)
@@ -68,6 +71,8 @@ Relative paths are resolved from the workspace root (`--root`). `~` is expanded.
 - **Fierce in the stomach, careful in the body:** `hunt`, `analyse`, `evolve`, and `update` write markdown reports and do not edit `skills/<name>/`. `evolve` mines session transcripts for silent misses, tool errors while a skill was the latest one invoked, and skills that share at least `--min-cooccur` sessions. A fuse line is a proposal in that report. `update` proposes a 3-way merge in the report and does not apply it. `update --fetch` may `git pull --ff-only` stomach clones and records a fetch failure in the report. `devour` copies or clones into the stomach and may update prey entries in the lock file (`skills/sources.json` by default).
 - **Isolate code; never run it:** Every script, hook, installer, dependency manifest, and network call in devoured prey is listed and marked `isolated` without execution. `git clone` and `git pull` run with repository hooks disabled and interactive prompts off. Symlinks and Windows junctions inside a pack are not followed or copied.
 - **Excrete means archive outside `skills/`:** Without `--apply`, excrete prints the planned `archive/skills/<name>/` path and moves nothing. With `--apply`, the skill moves there and gains a `POINTER.md`.
+- **Private queries.** `hunt --for "..." --local-only` skips both public providers and prints matches to stdout. Your shell history can still contain the command.
+- **Repository authentication.** `devour --url` stores the source URL in the lock file. Use a clean HTTPS or SSH address and authenticate through Git. Passwords, HTTPS usernames, query parameters and fragments are rejected. Use `--path` for a local folder.
 - **Offline search:** `hunt --for` still writes a report when `gh` or skills.sh is unavailable. The failure is listed under `## Search notes`.
 
 ## Licence
