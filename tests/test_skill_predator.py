@@ -162,7 +162,7 @@ def test_devour_path_does_not_run_scripts(tmp_path: Path):
     marker = tmp_path / "pwned"
     prey_md = _write_skill(pack, "prey", "Debug failures with a helper script.")
     (prey_md.parent / "run.py").write_text(
-        "from pathlib import Path\nPath(%r).write_text('ran')\n" % str(marker),
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n",
         encoding="utf-8",
     )
     (prey_md.parent / "install.sh").write_text("echo hi\n", encoding="utf-8")
@@ -564,3 +564,92 @@ def test_skill_spec_says_evolve_only_writes_a_report():
     assert "| `evolve` | `reviews/skills/YYYY-MM-DD-evolve.md` | No |" in text
     assert "| `fuse` |" not in text
     assert "`evolve` writes `reviews/skills/YYYY-MM-DD-evolve.md` and does not edit `skills/<name>/`" in text
+
+
+def test_local_only_hunt_prints_without_network_or_file(tmp_path, monkeypatch, capsys):
+    def forbidden(*args, **kwargs):
+        pytest.fail("called public search")
+
+    monkeypatch.setattr("skill_predator.core.search_github_skills", forbidden)
+    monkeypatch.setattr("skill_predator.core.search_skills_sh", forbidden)
+    _write_skill(tmp_path / "skills", "debug", "debug test failures")
+    opts = ["--root", str(tmp_path), "--for", "debug private task", "--today", "2026-11-19"]
+    for flag in ("--stomach", "--plugins", "--marketplaces"):
+        opts.extend([flag, str(tmp_path / "none")])
+    assert main(["hunt", *opts, "--local-only"]) == 0
+    out = capsys.readouterr().out
+    assert "Local Skill Hunt" in out and "**debug**" in out and "private task" not in out
+    assert not (tmp_path / "reviews").exists()
+    calls = []
+
+    def public(query, limit):
+        calls.append(query)
+        return [], None
+
+    monkeypatch.setattr("skill_predator.core.search_github_skills", public)
+    monkeypatch.setattr("skill_predator.core.search_skills_sh", public)
+    assert main(["hunt", *opts]) == 0
+    assert calls == ["debug private task"] * 2
+    report = tmp_path / "reviews" / "skills" / "2026-11-19-hunt-for.md"
+    assert "debug private task" in report.read_text(encoding="utf-8")
+
+
+def test_local_only_requires_job():
+    with pytest.raises(SystemExit) as error:
+        main(["hunt", "--local-only"])
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("url", [
+    "https://hidden@example.invalid/a.git",
+    "https://user:hidden@example.invalid/a.git",
+    "ssh://git:hidden@example.invalid/a.git",
+    "https://example.invalid/a.git?token=hidden",
+    "https://example.invalid/a.git#hidden",
+])
+def test_devour_refuses_credentials_before_writes(tmp_path, monkeypatch, url):
+    cfg = PredatorConfig.load(tmp_path, stomach_dir=tmp_path / "packs")
+    monkeypatch.setattr("skill_predator.core._clone_pack", lambda *a: pytest.fail("unexpected clone"))
+    with pytest.raises(ValueError, match="without credentials") as error:
+        devour_packs(cfg, "2026-11-19", url=url)
+    assert "hidden" not in str(error.value)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/org/pack.git",
+    "ssh://git@example.invalid/org/pack.git",
+    "git@example.invalid:org/pack.git",
+])
+def test_clean_git_urls_still_clone(tmp_path, monkeypatch, url):
+    def clone(source, dest):
+        assert source == url
+        _write_skill(dest, "debug", "debug problems")
+
+    cfg = PredatorConfig.load(tmp_path, stomach_dir=tmp_path / "packs")
+    monkeypatch.setattr("skill_predator.core._clone_pack", clone)
+    devour_packs(cfg, "2026-11-19", url=url)
+    assert json.loads(cfg.lock_file.read_text(encoding="utf-8"))["prey"]["pack/debug"]["upstream"] == url
+
+
+@pytest.mark.parametrize("failure", ["timeout", "exit", "oserror"])
+def test_cli_and_reports_omit_remote_error_text(tmp_path, monkeypatch, capsys, failure):
+    def fail(cmd, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(["hidden"], 15)
+        if failure == "oserror":
+            raise OSError("hidden")
+        return subprocess.CompletedProcess(cmd, 1, "hidden", "hidden")
+
+    monkeypatch.setattr("skill_predator.core.subprocess.run", fail)
+    stomach = tmp_path / "stomach"
+    assert main(["devour", "--root", str(tmp_path), "--stomach", str(stomach),
+                 "--url", "https://example.invalid/new.git"]) == 1
+    err = capsys.readouterr().err
+    assert "git" in err and "hidden" not in err
+    _, note = search_github_skills("sample")
+    assert note and "hidden" not in note
+    (stomach / "repo" / ".git").mkdir(parents=True)
+    cfg = PredatorConfig.load(tmp_path, stomach_dir=stomach)
+    report = write_update(cfg, "2026-11-19", fetch=True).read_text(encoding="utf-8")
+    assert "fetch failed" in report and "hidden" not in report
